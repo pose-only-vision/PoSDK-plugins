@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "plugin": {"id": "data_video", "kind": "data"},
+  "resources": [],
+  "profiles": {"quick": ["runtime_contract"], "standard": ["runtime_contract"]},
+  "cases": [{
+    "id": "runtime_contract",
+    "title": "Video data plugin runtime / 视频源数据插件运行门禁",
+    "description": "Exact generation, ABI and loadability check for the data_video plugin.",
+    "driver": "snapshot",
+    "timeout_seconds": 15,
+    "repeat": 1,
+    "seed": 7
+  }]
+}
