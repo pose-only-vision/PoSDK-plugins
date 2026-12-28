@@ -1,10 +1,10 @@
-# Video Frame Extractor | 视频拆帧器
+# PoMVG 视频拆帧器（Video Frame Extractor）
 
-[English](README.md) | 简体中文
+[English](https://github.com/pose-only-vision/PoSDK-plugins/blob/main/plugins/posdk_video_extractor/README.md) | 简体中文
 
 <!-- posdk:readme-metadata:v1:start -->
 - 插件 ID: `posdk_video_extractor`
-- 版本: `1.0.0`
+- 版本: `1.0.1`
 - 类型: `method`
 - 系统: `macos`
 - 架构: `arm64`

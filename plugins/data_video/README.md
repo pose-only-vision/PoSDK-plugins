@@ -1,10 +1,10 @@
-# Video Source | 视频源
+# Video Source for PoMVG
 
-English | [简体中文](README_zh.md)
+English | [简体中文](https://github.com/pose-only-vision/PoSDK-plugins/blob/main/plugins/data_video/README_zh.md)
 
 <!-- posdk:readme-metadata:v1:start -->
 - Plugin ID: `data_video`
-- Version: `1.0.0`
+- Version: `1.0.1`
 - Type: `data`
 - Systems: `macos`
 - Architectures: `arm64`

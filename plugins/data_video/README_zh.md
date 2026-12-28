@@ -1,10 +1,10 @@
-# Video Source | 视频源
+# PoMVG 视频源插件（Video Source）
 
-[English](README.md) | 简体中文
+[English](https://github.com/pose-only-vision/PoSDK-plugins/blob/main/plugins/data_video/README.md) | 简体中文
 
 <!-- posdk:readme-metadata:v1:start -->
 - 插件 ID: `data_video`
-- 版本: `1.0.0`
+- 版本: `1.0.1`
 - 类型: `data`
 - 系统: `macos`
 - 架构: `arm64`
