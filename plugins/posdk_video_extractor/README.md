@@ -4,7 +4,7 @@ English | [简体中文](https://github.com/pose-only-vision/PoSDK-plugins/blob/
 
 <!-- posdk:readme-metadata:v1:start -->
 - Plugin ID: `posdk_video_extractor`
-- Version: `1.0.1`
+- Version: `1.0.2`
 - Type: `method`
 - Systems: `macos`
 - Architectures: `arm64`

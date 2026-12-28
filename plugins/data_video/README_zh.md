@@ -4,7 +4,7 @@
 
 <!-- posdk:readme-metadata:v1:start -->
 - 插件 ID: `data_video`
-- 版本: `1.0.1`
+- 版本: `1.0.2`
 - 类型: `data`
 - 系统: `macos`
 - 架构: `arm64`

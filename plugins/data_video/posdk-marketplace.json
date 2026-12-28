@@ -4,7 +4,7 @@
   "name": "Video Source",
   "name_zh": "视频源",
   "plugin_type": "data",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "group": "SfM/Input",
   "summary": "Video file, folder, and .vidlist data plugin for SfM frame extraction.",
   "summary_zh": "面向 SfM 拆帧工作流的视频文件、视频目录与 .vidlist 数据源插件。",
