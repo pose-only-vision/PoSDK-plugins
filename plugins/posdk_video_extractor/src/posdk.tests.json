@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "plugin": {"id": "posdk_video_extractor", "kind": "method"},
+  "resources": [],
+  "profiles": {"quick": ["runtime_contract"], "standard": ["runtime_contract"]},
+  "cases": [{
+    "id": "runtime_contract",
+    "title": "Video frame extractor runtime / 视频拆帧插件运行门禁",
+    "description": "Exact generation, ABI and loadability check for posdk_video_extractor.",
+    "driver": "snapshot",
+    "timeout_seconds": 15,
+    "repeat": 1,
+    "seed": 7
+  }]
+}

@@ -1,0 +1,18 @@
+{
+  "schema_version": 2,
+  "plugin_key": "posdk_video_extractor",
+  "name": "Video Frame Extractor | 视频拆帧器",
+  "plugin_type": "method",
+  "version": "1.0.0",
+  "group": "SfM/Preprocessor",
+  "summary": "Extracts calibrated image sequences and EXIF/QuickTime camera priors from video sources (AVFoundation on macOS + OpenCV fallback).",
+  "install_script": "install.sh",
+  "publisher_key": "publisher-key.pem",
+  "supported_systems": [
+    "macos"
+  ],
+  "supported_arches": [
+    "arm64"
+  ],
+  "distribution_model": "open_plugin_open_dependencies"
+}

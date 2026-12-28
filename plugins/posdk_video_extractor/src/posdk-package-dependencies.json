@@ -1,0 +1,8 @@
+[
+  {
+    "id": "data_video",
+    "type": "data",
+    "version": ">=1.0.0",
+    "optional": false
+  }
+]

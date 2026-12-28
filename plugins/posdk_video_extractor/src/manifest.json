@@ -1,0 +1,39 @@
+{
+  "format_version": 1,
+  "name": "posdk_video_extractor",
+  "version": "1.0.0",
+  "author": "PoSDK",
+  "license": "MPL-2.0",
+  "min_posdk_version": "3.0.0",
+  "display_name": "Video Frame Extractor | 视频拆帧器",
+  "description": "Extracts calibrated image sequences and EXIF/QuickTime camera priors from video sources (AVFoundation on macOS + OpenCV fallback).",
+  "group": "SfM/Preprocessor",
+  "plugin_type": "method",
+  "base_class": "MethodPresetProfiler",
+  "input_types": [
+    "data_video"
+  ],
+  "output_types": [
+    "data_images",
+    "data_camera_models"
+  ],
+  "plugin_files": [
+    "plugins/methods/posdk_plugin_posdk_video_extractor.dylib",
+    "plugins/methods/posdk_plugin_posdk_video_extractor.posdk.json"
+  ],
+  "config_files": [
+    "configs/methods/posdk_video_extractor.ini"
+  ],
+  "supported_systems": [
+    "macos"
+  ],
+  "supported_arches": [
+    "arm64"
+  ],
+  "tags": [
+    "video",
+    "frame-extraction",
+    "sfm",
+    "preprocessor"
+  ]
+}
