@@ -1,10 +1,10 @@
-# Video Source | 视频源
+# PoMVG 视频源插件（Video Source）
 
-[English](README.md) | 简体中文
+[English](https://github.com/pose-only-vision/PoSDK-plugins/blob/main/plugins/data_video/README.md) | 简体中文
 
 <!-- posdk:readme-metadata:v1:start -->
 - 插件 ID: `data_video`
-- 版本: `1.0.0`
+- 版本: `1.0.3`
 - 类型: `data`
 - 系统: `macos`
 - 架构: `arm64`
@@ -26,9 +26,9 @@
 1. 打开 PoMVG v3.0.0 GUI，进入 **插件管理器 → 插件市场**。
 2. 先安装 **`data_video`**，再安装 **`posdk_video_extractor`**（依赖 `data_video >= 1.0.0`）。
 3. 从 GitHub Releases 下载配套视频转三维工作流包：
-   <https://github.com/pose-only-vision/PoSDK-plugins/releases/tag/posdk-workflow-pomvg-video-calib-blind-v1.0.0>
+   <https://github.com/pose-only-vision/PoSDK-plugins/releases/tag/posdk-workflow-pomvg-video-calib-blind-v1.0.3>
    - **直接打开（Consumer 与 Developer GUI 均支持）**：通过 **文件 → 打开项目...** 打开 `pomvg-video-calib-blind.posdk`。
-   - **签名工作流包（Developer GUI / CLI）**：使用 `pomvg-video-calib-blind-1.0.0.posflow` 及签名索引 `index.json`、`index.json.signature.json`、`marketplace-root.pem`。
+   - **签名工作流包（Developer GUI / CLI）**：可通过工作流市场（`account.posdk.net`）或 GitHub Releases 获取 `pomvg-video-calib-blind-1.0.3.posflow`。
 4. 双击 **Video Source** 节点关联视频文件、目录或 `.vidlist`，即可运行工作流。
 
 ## 配置与验证

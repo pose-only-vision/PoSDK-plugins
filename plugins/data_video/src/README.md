@@ -1,10 +1,10 @@
-# Video Source | 视频源
+# Video Source for PoMVG
 
-English | [简体中文](README_zh.md)
+English | [简体中文](https://github.com/pose-only-vision/PoSDK-plugins/blob/main/plugins/data_video/README_zh.md)
 
 <!-- posdk:readme-metadata:v1:start -->
 - Plugin ID: `data_video`
-- Version: `1.0.0`
+- Version: `1.0.3`
 - Type: `data`
 - Systems: `macos`
 - Architectures: `arm64`
@@ -26,9 +26,9 @@ Supported inputs:
 1. Open PoMVG v3.0.0 GUI and go to **Plugin Manager → Marketplace**.
 2. Install **`data_video`** first, then install **`posdk_video_extractor`** (which declares `data_video >= 1.0.0`).
 3. Download the companion Video-to-3D workflow bundle from GitHub Releases:
-   <https://github.com/pose-only-vision/PoSDK-plugins/releases/tag/posdk-workflow-pomvg-video-calib-blind-v1.0.0>
+   <https://github.com/pose-only-vision/PoSDK-plugins/releases/tag/posdk-workflow-pomvg-video-calib-blind-v1.0.3>
    - **Direct open (Consumer & Developer GUI)**: open `pomvg-video-calib-blind.posdk` via **File → Open Project...**.
-   - **Signed Workflow Package (Developer GUI / CLI)**: use `pomvg-video-calib-blind-1.0.0.posflow` together with the signed `index.json`, `index.json.signature.json`, and `marketplace-root.pem`.
+   - **Signed Workflow Package (Developer GUI / CLI)**: use `pomvg-video-calib-blind-1.0.3.posflow` from the Workflow Marketplace (`account.posdk.net`) or GitHub Releases.
 4. Double-click the **Video Source** node to associate a video file, folder, or `.vidlist`, then run the workflow.
 
 ## Configuration and validation
