@@ -1,10 +1,10 @@
-# Video Frame Extractor | 视频拆帧器
+# Video Frame Extractor for PoMVG
 
-English | [简体中文](README_zh.md)
+English | [简体中文](https://github.com/pose-only-vision/PoSDK-plugins/blob/main/plugins/posdk_video_extractor/README_zh.md)
 
 <!-- posdk:readme-metadata:v1:start -->
 - Plugin ID: `posdk_video_extractor`
-- Version: `1.0.0`
+- Version: `1.0.3`
 - Type: `method`
 - Systems: `macos`
 - Architectures: `arm64`
@@ -17,7 +17,8 @@ English | [简体中文](README_zh.md)
 `posdk_video_extractor` is a PoSDK Marketplace method plugin that decodes video sources into calibrated image sequences (`data_images`) and camera intrinsics priors (`data_camera_models`) for SfM reconstruction.
 
 Key features:
-- **macOS AVFoundation hardware-accelerated decoding** with automatic OpenCV `VideoCapture` fallback.
+- **macOS AVFoundation hardware-accelerated decoding** (`420v` NV12 + `Accelerate/vImage` conversion/rotation, HDR `32BGRA` Rec.709 tone-mapping fallback, zero-copy `CGImage`, and bounded parallel encoding pool) with automatic OpenCV `VideoCapture` fallback.
+- **`smart_keyframe` adaptive selection**: cached KLT optical flow pyramids, `USAC_FAST` homography parallax gating, `CV_16S` Laplacian sharpness window, and high-fps (`>35fps`) safe-cruise stride.
 - **Timed QuickTime / EXIF metadata preservation**: embeds per-frame focal length (`focal_length.35mm_equivalent`), device make/model, and exposure metadata into extracted JPEG/PNG files and emits `frame_map.json`.
 - **Sampling & quality controls**: stride sampling, uniform FPS resampling, time range slicing, automatic uniform thinning under `max_frames`, display rotation transform (`preferredTransform`), and Laplacian sharpness selection/filtering.
 
@@ -26,9 +27,9 @@ Key features:
 1. Open PoMVG v3.0.0 GUI and go to **Plugin Manager → Marketplace**.
 2. Install **`data_video`** first, then install **`posdk_video_extractor`** (declares required dependency `data_video >= 1.0.0`).
 3. Download the companion Video-to-3D workflow bundle from GitHub Releases:
-   <https://github.com/pose-only-vision/PoSDK-plugins/releases/tag/posdk-workflow-pomvg-video-calib-blind-v1.0.0>
+   <https://github.com/pose-only-vision/PoSDK-plugins/releases/tag/posdk-workflow-pomvg-video-calib-blind-v1.0.3>
    - **Direct open (Consumer & Developer GUI)**: open `pomvg-video-calib-blind.posdk` via **File → Open Project...**.
-   - **Signed Workflow Package (Developer GUI / CLI)**: use `pomvg-video-calib-blind-1.0.0.posflow` together with the signed `index.json`, `index.json.signature.json`, and `marketplace-root.pem`.
+   - **Signed Workflow Package (Developer GUI / CLI)**: use `pomvg-video-calib-blind-1.0.3.posflow` from the Workflow Marketplace (`account.posdk.net`) or GitHub Releases.
 4. Double-click the **Video Source** node to select a `.mov`/`.mp4` video, folder, or `.vidlist`, adjust extractor parameters if needed, and run the pipeline through CoFEM, PoseLib+PPOopt two-view, Rotation Averaging, PurePosePA-Lie PoseEngine (9-DoF self-calibration), and HAR analytical 3D reconstruction.
 
 ## Configuration and validation

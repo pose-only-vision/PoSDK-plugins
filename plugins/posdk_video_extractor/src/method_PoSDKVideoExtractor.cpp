@@ -5,8 +5,10 @@
  */
 
 #include "method_PoSDKVideoExtractor.hpp"
+#include "smart_keyframe_selector.hpp"
 #ifdef __APPLE__
 #include "avfoundation_video_extractor.hpp"
+#include <dlfcn.h>
 #endif
 
 #include <po_core.hpp>
@@ -20,16 +22,21 @@
 #include <opencv2/videoio.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <mutex>
 #include <sstream>
+#include <thread>
 
 namespace fs = std::filesystem;
 
@@ -85,9 +92,22 @@ namespace PoSDKPlugin
             int raw_idx = 0;
             double t_s = 0.0;
             double sharpness = 0.0;
+            double parallax_px = 0.0;
+            double overlap_ratio = 1.0;
+            std::string motion_type = "safety_anchor";
             int width = 0;
             int height = 0;
             std::vector<unsigned char> bgra;
+        };
+
+        struct OpenCvEncodeJob
+        {
+            std::vector<unsigned char> bgra;
+            int width = 0;
+            int height = 0;
+            std::string output_path;
+            std::string format;
+            int jpeg_quality = 94;
         };
 
         bool ExtractVideoWithOpenCV(
@@ -113,8 +133,16 @@ namespace PoSDKPlugin
                 out_error = "OpenCV VideoCapture failed to open video: " + video_path;
                 return false;
             }
-#ifdef CAP_PROP_ORIENTATION_AUTO
+#if CV_VERSION_MAJOR > 4 || (CV_VERSION_MAJOR == 4 && CV_VERSION_MINOR >= 5)
             cap.set(cv::CAP_PROP_ORIENTATION_AUTO, options.apply_display_transform ? 1.0 : 0.0);
+            const double meta_rot = cap.get(cv::CAP_PROP_ORIENTATION_META);
+            if (options.apply_display_transform && std::isfinite(meta_rot))
+            {
+                int deg = static_cast<int>(std::llround(meta_rot));
+                deg = ((deg % 360) + 360) % 360;
+                if (deg == 90 || deg == 180 || deg == 270)
+                    out_summary.rotation_cw_deg = deg;
+            }
 #endif
             double fps = cap.get(cv::CAP_PROP_FPS);
             if (!std::isfinite(fps) || fps <= 0.0)
@@ -148,6 +176,86 @@ namespace PoSDKPlugin
                     stride_step = auto_step;
             }
 
+            const bool smart_mode = (options.sampling_mode == "smart_keyframe");
+            std::unique_ptr<video_extractor::SmartKeyframeSelector> smart_selector;
+            if (smart_mode)
+                smart_selector = std::make_unique<video_extractor::SmartKeyframeSelector>(options);
+            const bool enable_high_fps_cruise =
+                smart_mode &&
+                options.frame_stride == 1 &&
+                options.target_fps <= 0.0 &&
+                fps > 35.0;
+            bool cruise_skip_next = false;
+
+            const auto total_t0 = std::chrono::steady_clock::now();
+            double decode_s = 0.0;
+            double select_s = 0.0;
+            double encode_wait_s = 0.0;
+
+            const std::size_t hw_threads = std::max<std::size_t>(1, std::thread::hardware_concurrency());
+            const std::size_t num_workers = std::clamp<std::size_t>(hw_threads / 2, 2, 6);
+            const std::size_t queue_cap = num_workers * 2;
+
+            std::mutex queue_mtx;
+            std::condition_variable cv_not_empty;
+            std::condition_variable cv_not_full;
+            std::deque<OpenCvEncodeJob> job_queue;
+            bool stop_workers = false;
+            std::atomic<bool> worker_error{false};
+            std::mutex err_mtx;
+            std::string worker_error_msg;
+
+            std::vector<std::thread> workers;
+            workers.reserve(num_workers);
+            for (std::size_t wi = 0; wi < num_workers; ++wi)
+            {
+                workers.emplace_back([&]() {
+                    while (true)
+                    {
+                        OpenCvEncodeJob job;
+                        {
+                            std::unique_lock<std::mutex> lock(queue_mtx);
+                            cv_not_empty.wait(lock, [&]() {
+                                return stop_workers || !job_queue.empty();
+                            });
+                            if (job_queue.empty() && stop_workers)
+                                break;
+                            job = std::move(job_queue.front());
+                            job_queue.pop_front();
+                            cv_not_full.notify_one();
+                        }
+                        if (worker_error.load(std::memory_order_relaxed))
+                            continue;
+                        if (!video_extractor::WriteEncodedImageBGRA(
+                                job.bgra.data(), job.width, job.height,
+                                job.output_path, job.format, job.jpeg_quality))
+                        {
+                            if (!worker_error.exchange(true))
+                            {
+                                std::lock_guard<std::mutex> elock(err_mtx);
+                                worker_error_msg = "Failed to write extracted frame: " + job.output_path;
+                            }
+                        }
+                    }
+                });
+            }
+
+            auto joinWorkers = [&]() {
+                const auto w0 = std::chrono::steady_clock::now();
+                {
+                    std::lock_guard<std::mutex> lock(queue_mtx);
+                    stop_workers = true;
+                }
+                cv_not_empty.notify_all();
+                for (auto &th : workers)
+                {
+                    if (th.joinable())
+                        th.join();
+                }
+                workers.clear();
+                encode_wait_s += std::chrono::duration<double>(std::chrono::steady_clock::now() - w0).count();
+            };
+
             const std::string ext = (options.image_format == "png") ? "png" : "jpg";
             int raw_idx = 0;
             int in_range_idx = 0;
@@ -158,10 +266,16 @@ namespace PoSDKPlugin
             std::uint32_t out_w_final = static_cast<std::uint32_t>(std::max(0, raw_w));
             std::uint32_t out_h_final = static_cast<std::uint32_t>(std::max(0, raw_h));
 
-            auto flushCandidate = [&](const OpenCvPending &cand) -> bool {
+            auto flushCandidate = [&](OpenCvPending &cand, bool enforce_min_sharp = true) -> bool {
                 if (!cand.has_data) return true;
+                if (worker_error.load(std::memory_order_relaxed))
+                {
+                    write_error = true;
+                    return false;
+                }
                 if (max_frames_budget > 0 && emitted >= max_frames_budget) return true;
-                if (options.min_sharpness_laplacian > 0.0 && cand.sharpness < options.min_sharpness_laplacian)
+                if (enforce_min_sharp && options.min_sharpness_laplacian > 0.0 &&
+                    cand.sharpness < options.min_sharpness_laplacian)
                     return true;
 
                 const int vid = starting_vid + emitted;
@@ -170,14 +284,28 @@ namespace PoSDKPlugin
                 const std::string fname(fname_buf);
                 const std::string full_path = (fs::path(output_dir) / fname).string();
 
-                if (!video_extractor::WriteEncodedImageBGRA(
-                        cand.bgra.data(), cand.width, cand.height,
-                        full_path, ext, options.jpeg_quality))
+                OpenCvEncodeJob job;
+                job.bgra = std::move(cand.bgra);
+                job.width = cand.width;
+                job.height = cand.height;
+                job.output_path = full_path;
+                job.format = ext;
+                job.jpeg_quality = options.jpeg_quality;
                 {
-                    write_error = true;
-                    out_error = "Failed to write extracted frame: " + full_path;
-                    return false;
+                    const auto w0 = std::chrono::steady_clock::now();
+                    std::unique_lock<std::mutex> lock(queue_mtx);
+                    cv_not_full.wait(lock, [&]() {
+                        return job_queue.size() < queue_cap || worker_error.load(std::memory_order_relaxed);
+                    });
+                    encode_wait_s += std::chrono::duration<double>(std::chrono::steady_clock::now() - w0).count();
+                    if (worker_error.load(std::memory_order_relaxed))
+                    {
+                        write_error = true;
+                        return false;
+                    }
+                    job_queue.push_back(std::move(job));
                 }
+                cv_not_empty.notify_one();
 
                 const double fx_px = (options.default_fov_deg > 0.0 && options.default_fov_deg < 179.0)
                     ? std::round(video_extractor::ComputeFocalLengthPxFromFov(options.default_fov_deg, cand.width, cand.height) * 100.0) / 100.0
@@ -197,6 +325,9 @@ namespace PoSDKPlugin
                 rec.f35_mm = std::max(1, f35);
                 rec.exif_fx_px = fx_px;
                 rec.sharpness_laplacian = std::round(cand.sharpness * 100.0) / 100.0;
+                rec.parallax_px = std::round(cand.parallax_px * 100.0) / 100.0;
+                rec.overlap_ratio = std::round(cand.overlap_ratio * 10000.0) / 10000.0;
+                rec.motion_type = cand.motion_type.empty() ? "safety_anchor" : cand.motion_type;
                 rec.width = out_w_final;
                 rec.height = out_h_final;
                 rec.file = fname;
@@ -222,7 +353,7 @@ namespace PoSDKPlugin
                         ? static_cast<long long>(std::floor((t_s - eff_start) / dt + 1e-9))
                         : static_cast<long long>(std::floor(static_cast<double>(in_range_idx) / stride_step + 1e-9));
 
-                    if (options.sharpest_in_window && pending.has_data && win_idx > pending.win_idx)
+                    if (!smart_mode && options.sharpest_in_window && pending.has_data && win_idx > pending.win_idx)
                     {
                         if (!flushCandidate(pending))
                             break;
@@ -231,9 +362,18 @@ namespace PoSDKPlugin
                             break;
                     }
 
-                    const bool need_decode = options.sharpest_in_window
-                        || (win_idx > last_emitted_win && (max_frames_budget <= 0 || emitted < max_frames_budget));
+                    const bool cruise_skip = enable_high_fps_cruise &&
+                                             cruise_skip_next &&
+                                             !smart_selector->ShouldPreferFullRate();
+                    if (cruise_skip)
+                        cruise_skip_next = false;
 
+                    const bool need_decode = !cruise_skip && (
+                        smart_mode
+                        || options.sharpest_in_window
+                        || (win_idx > last_emitted_win && (max_frames_budget <= 0 || emitted < max_frames_budget)));
+
+                    const auto dec_t0 = std::chrono::steady_clock::now();
                     if (need_decode && cap.retrieve(frame_bgr) && !frame_bgr.empty())
                     {
                         if (frame_bgr.channels() == 3)
@@ -253,43 +393,89 @@ namespace PoSDKPlugin
                         if (nbytes > 0)
                             std::memcpy(bgra.data(), frame_bgra.data, nbytes);
                         video_extractor::ResizeBGRAIfNeeded(bgra, cur_w, cur_h, options.max_image_edge);
+                        const auto sel_t0 = std::chrono::steady_clock::now();
+                        decode_s += std::chrono::duration<double>(sel_t0 - dec_t0).count();
 
-                        double sharpness = 0.0;
-                        if (options.sharpest_in_window || options.min_sharpness_laplacian > 0.0)
-                            sharpness = video_extractor::ComputeLaplacianVarianceBGRA(bgra.data(), cur_w, cur_h, cur_w * 4);
-
-                        if (options.sharpest_in_window)
+                        if (smart_mode)
                         {
-                            if (!pending.has_data || win_idx > pending.win_idx || sharpness > pending.sharpness)
+                            video_extractor::SmartCandidateFrame sc;
+                            sc.raw_idx = raw_idx;
+                            sc.t_s = t_s;
+                            sc.width = cur_w;
+                            sc.height = cur_h;
+                            sc.bgra = std::move(bgra);
+                            std::vector<video_extractor::SmartEmittedFrame> ready;
+                            smart_selector->PushFrame(std::move(sc), ready);
+                            if (enable_high_fps_cruise)
+                                cruise_skip_next = !smart_selector->ShouldPreferFullRate();
+                            select_s += std::chrono::duration<double>(std::chrono::steady_clock::now() - sel_t0).count();
+                            bool stop_loop = false;
+                            for (auto &sf : ready)
                             {
-                                pending.has_data = true;
-                                pending.win_idx = win_idx;
-                                pending.raw_idx = raw_idx;
-                                pending.t_s = t_s;
-                                pending.sharpness = sharpness;
-                                pending.width = cur_w;
-                                pending.height = cur_h;
-                                pending.bgra = std::move(bgra);
+                                OpenCvPending imm;
+                                imm.has_data = true;
+                                imm.raw_idx = sf.raw_idx;
+                                imm.t_s = sf.t_s;
+                                imm.sharpness = sf.sharpness_laplacian;
+                                imm.parallax_px = sf.parallax_px;
+                                imm.overlap_ratio = sf.overlap_ratio;
+                                imm.motion_type = std::move(sf.motion_type);
+                                imm.width = sf.width;
+                                imm.height = sf.height;
+                                imm.bgra = std::move(sf.bgra);
+                                if (!flushCandidate(imm, false))
+                                {
+                                    stop_loop = true;
+                                    break;
+                                }
+                                if (max_frames_budget > 0 && emitted >= max_frames_budget)
+                                {
+                                    stop_loop = true;
+                                    break;
+                                }
                             }
+                            if (stop_loop)
+                                break;
                         }
                         else
                         {
-                            OpenCvPending imm;
-                            imm.has_data = true;
-                            imm.win_idx = win_idx;
-                            imm.raw_idx = raw_idx;
-                            imm.t_s = t_s;
-                            imm.sharpness = sharpness;
-                            imm.width = cur_w;
-                            imm.height = cur_h;
-                            imm.bgra = std::move(bgra);
-                            const int before = emitted;
-                            if (!flushCandidate(imm))
-                                break;
-                            if (emitted > before)
-                                last_emitted_win = win_idx;
-                            if (max_frames_budget > 0 && emitted >= max_frames_budget)
-                                break;
+                            double sharpness = 0.0;
+                            if (options.sharpest_in_window || options.min_sharpness_laplacian > 0.0)
+                                sharpness = video_extractor::ComputeLaplacianVarianceBGRA(bgra.data(), cur_w, cur_h, cur_w * 4);
+
+                            if (options.sharpest_in_window)
+                            {
+                                if (!pending.has_data || win_idx > pending.win_idx || sharpness > pending.sharpness)
+                                {
+                                    pending.has_data = true;
+                                    pending.win_idx = win_idx;
+                                    pending.raw_idx = raw_idx;
+                                    pending.t_s = t_s;
+                                    pending.sharpness = sharpness;
+                                    pending.width = cur_w;
+                                    pending.height = cur_h;
+                                    pending.bgra = std::move(bgra);
+                                }
+                            }
+                            else
+                            {
+                                OpenCvPending imm;
+                                imm.has_data = true;
+                                imm.win_idx = win_idx;
+                                imm.raw_idx = raw_idx;
+                                imm.t_s = t_s;
+                                imm.sharpness = sharpness;
+                                imm.width = cur_w;
+                                imm.height = cur_h;
+                                imm.bgra = std::move(bgra);
+                                const int before = emitted;
+                                if (!flushCandidate(imm))
+                                    break;
+                                if (emitted > before)
+                                    last_emitted_win = win_idx;
+                                if (max_frames_budget > 0 && emitted >= max_frames_budget)
+                                    break;
+                            }
                         }
                     }
                     ++in_range_idx;
@@ -297,13 +483,53 @@ namespace PoSDKPlugin
                 ++raw_idx;
             }
 
-            if (options.sharpest_in_window && pending.has_data && (max_frames_budget <= 0 || emitted < max_frames_budget) && !write_error)
+            if (smart_mode && smart_selector && !write_error &&
+                (max_frames_budget <= 0 || emitted < max_frames_budget))
+            {
+                std::vector<video_extractor::SmartEmittedFrame> tail_ready;
+                smart_selector->Finish(tail_ready);
+                for (auto &sf : tail_ready)
+                {
+                    if (max_frames_budget > 0 && emitted >= max_frames_budget)
+                        break;
+                    OpenCvPending imm;
+                    imm.has_data = true;
+                    imm.raw_idx = sf.raw_idx;
+                    imm.t_s = sf.t_s;
+                    imm.sharpness = sf.sharpness_laplacian;
+                    imm.parallax_px = sf.parallax_px;
+                    imm.overlap_ratio = sf.overlap_ratio;
+                    imm.motion_type = std::move(sf.motion_type);
+                    imm.width = sf.width;
+                    imm.height = sf.height;
+                    imm.bgra = std::move(sf.bgra);
+                    if (!flushCandidate(imm, false))
+                        break;
+                }
+            }
+            if (!smart_mode && options.sharpest_in_window && pending.has_data && (max_frames_budget <= 0 || emitted < max_frames_budget) && !write_error)
             {
                 flushCandidate(pending);
                 pending.has_data = false;
             }
+            joinWorkers();
+            if (worker_error.load(std::memory_order_relaxed))
+            {
+                std::lock_guard<std::mutex> elock(err_mtx);
+                out_error = worker_error_msg.empty() ? "Worker thread failed while encoding frames" : worker_error_msg;
+                return false;
+            }
             if (write_error)
                 return false;
+
+            const double total_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - total_t0).count();
+            const double raw_fps_eff = total_s > 1e-6 ? (static_cast<double>(raw_idx) / total_s) : 0.0;
+            std::fprintf(stderr,
+                         "[PoSDKVideoExtractor][OpenCV] decode_s=%.3f select_s=%.3f encode_wait_s=%.3f total_s=%.3f "
+                         "raw_frames=%d raw_fps=%.1f emitted_frames=%d workers=%zu high_fps_cruise=%d\n",
+                         decode_s, select_s, encode_wait_s, total_s,
+                         raw_idx, raw_fps_eff, emitted, num_workers,
+                         enable_high_fps_cruise ? 1 : 0);
 
             out_summary.duration_s = std::round((dur_s > 0.0 ? dur_s : (static_cast<double>(raw_idx) / fps)) * 100.0) / 100.0;
             out_summary.fps = std::round(fps * 1000.0) / 1000.0;
@@ -343,6 +569,12 @@ namespace PoSDKPlugin
             ofs << "{\n";
             ofs << "  \"mov\": \"" << JsonEscape(mov_name) << "\",\n";
             ofs << "  \"backend\": \"" << JsonEscape(primary.backend) << "\",\n";
+            ofs << "  \"sampling_mode\": \"" << JsonEscape(options.sampling_mode) << "\",\n";
+            ofs << "  \"keyframe_preset\": \"" << JsonEscape(options.keyframe_preset) << "\",\n";
+            ofs << "  \"image_format\": \"" << JsonEscape(options.image_format) << "\",\n";
+            ofs << "  \"jpeg_quality\": " << options.jpeg_quality << ",\n";
+            ofs << "  \"max_image_edge\": " << options.max_image_edge << ",\n";
+            ofs << "  \"apply_display_transform\": " << (options.apply_display_transform ? "true" : "false") << ",\n";
             ofs << "  \"make\": \"" << JsonEscape(primary.make) << "\",\n";
             ofs << "  \"model\": \"" << JsonEscape(primary.model) << "\",\n";
             ofs << "  \"software\": \"" << JsonEscape(primary.software) << "\",\n";
@@ -365,7 +597,8 @@ namespace PoSDKPlugin
                     << "\"fps\": " << s.fps << ", "
                     << "\"duration_s\": " << s.duration_s << ", "
                     << "\"width\": " << s.output_width << ", "
-                    << "\"height\": " << s.output_height << "}";
+                    << "\"height\": " << s.output_height << ", "
+                    << "\"rotation_cw_deg\": " << s.rotation_cw_deg << "}";
                 ofs << (i + 1 < summaries.size() ? ",\n" : "\n");
             }
             ofs << "  ],\n";
@@ -381,6 +614,9 @@ namespace PoSDKPlugin
                     << ", \"f35_mm\": " << f.f35_mm
                     << ", \"exif_fx_px\": " << f.exif_fx_px
                     << ", \"sharpness_laplacian\": " << f.sharpness_laplacian
+                    << ", \"parallax_px\": " << f.parallax_px
+                    << ", \"overlap_ratio\": " << f.overlap_ratio
+                    << ", \"motion_type\": \"" << JsonEscape(f.motion_type) << "\""
                     << ", \"width\": " << f.width
                     << ", \"height\": " << f.height
                     << ", \"file\": \"" << JsonEscape(f.file) << "\"}";
@@ -399,6 +635,12 @@ namespace PoSDKPlugin
         output_types_ = {"data_images", "data_camera_models"};
         // Seed standalone defaults matching posdk_video_extractor.ini so dynamic
         // Marketplace loads have valid options even before SetConfigPath().
+        method_options_["sampling_mode"] = "all";
+        method_options_["keyframe_preset"] = "balanced";
+        method_options_["kf_min_parallax_px"] = "0.0";
+        method_options_["kf_min_overlap_ratio"] = "0.0";
+        method_options_["kf_max_time_gap_sec"] = "0.0";
+        method_options_["kf_sharpness_window"] = "0";
         method_options_["frame_stride"] = "1";
         method_options_["target_fps"] = "0.0";
         method_options_["max_frames"] = "0";
@@ -421,6 +663,21 @@ namespace PoSDKPlugin
     video_extractor::VideoExtractOptions MethodPoSDKVideoExtractor::LoadOptions() const
     {
         video_extractor::VideoExtractOptions opt;
+        std::string sm = LowerAscii(GetOptionAsString("sampling_mode", "all"));
+        if (sm != "all" && sm != "uniform" && sm != "smart_keyframe")
+            sm = "all";
+        opt.sampling_mode = sm;
+
+        std::string kp = LowerAscii(GetOptionAsString("keyframe_preset", "balanced"));
+        if (kp != "dense" && kp != "balanced" && kp != "compact")
+            kp = "balanced";
+        opt.keyframe_preset = kp;
+
+        opt.kf_min_parallax_px = std::max(0.0, GetOptionAsDouble("kf_min_parallax_px", 0.0));
+        opt.kf_min_overlap_ratio = std::clamp(GetOptionAsDouble("kf_min_overlap_ratio", 0.0), 0.0, 0.99);
+        opt.kf_max_time_gap_sec = std::max(0.0, GetOptionAsDouble("kf_max_time_gap_sec", 0.0));
+        opt.kf_sharpness_window = std::clamp(GetOptionAsInt("kf_sharpness_window", 0), 0, 30);
+
         opt.frame_stride = std::max(1, GetOptionAsInt("frame_stride", 1));
         opt.target_fps = std::max(0.0, GetOptionAsDouble("target_fps", 0.0));
         opt.max_frames = std::max(0, GetOptionAsInt("max_frames", 0));
@@ -546,7 +803,7 @@ namespace PoSDKPlugin
             if (ec) break;
             if (!entry.is_regular_file(ec)) continue;
             const std::string fname = entry.path().filename().string();
-            if (fname == "frame_map.json" ||
+            if (fname == "frame_map.json" || fname == "cofem_video_closed_loop.json" ||
                 (fname.rfind("frame_", 0) == 0 && (entry.path().extension() == ".jpg" || entry.path().extension() == ".png")))
             {
                 fs::remove(entry.path(), ec);
@@ -692,18 +949,41 @@ namespace PoSDKPlugin
             LOG_WARNING_EN << "[PoSDKVideoExtractor] Failed to write frame_map.json at " << frame_map_path.string();
         }
 
+        // Weakly associate data_camera_models with this extraction's frames directory and data_images
+        // so Stage-2 bridge rescue in PoSDKPreprocessor synchronizes cameras even when workflows
+        // route data_camera_models directly to downstream SfM nodes without passing through preprocessor.
+        // Resolved optionally at runtime via dlsym so this plugin stays compatible with older PoMVG v3.0.0 hosts.
+#if defined(__APPLE__)
+        {
+            using RegisterFn = void (*)(
+                const std::string &,
+                const void *,
+                std::weak_ptr<void>,
+                PoSDK::types::CameraModels *);
+            static RegisterFn fn = reinterpret_cast<RegisterFn>(dlsym(
+                RTLD_DEFAULT,
+                "_ZN5PoSDK5types34RegisterVideoCompanionCameraModelsERKNSt3__112basic_stringIcNS1_11char_traitsIcEENS1_9allocatorIcEEEEPKvNS1_8weak_ptrIvEEPNS0_12CameraModelsE"));
+            if (fn != nullptr)
+                fn(out_dir.string(), images_data.get(), cameras_data, cameras_ptr);
+        }
+#endif
+
         PROFILER_END();
         const double wall_s = std::chrono::duration<double>(
             std::chrono::steady_clock::now() - started).count();
 
         LOG_INFO_ZH << "[PoSDKVideoExtractor] 拆帧完成: 共提取 " << all_frames.size()
                     << " 帧 (" << w0 << "x" << h0
+                    << ", 采样=" << opt.sampling_mode
+                    << (opt.sampling_mode == "smart_keyframe" ? ("/" + opt.keyframe_preset) : "")
                     << ", 相机模式=" << (uniform_camera ? "shared" : "per-view")
                     << ", fx=[" << min_fx << ".." << max_fx << "]"
                     << "), 输出目录=" << out_dir.string()
                     << ", 耗时=" << wall_s << "s";
         LOG_INFO_EN << "[PoSDKVideoExtractor] Extracted " << all_frames.size()
                     << " frames (" << w0 << "x" << h0
+                    << ", sampling=" << opt.sampling_mode
+                    << (opt.sampling_mode == "smart_keyframe" ? ("/" + opt.keyframe_preset) : "")
                     << ", camera=" << (uniform_camera ? "shared" : "per-view")
                     << ", fx=[" << min_fx << ".." << max_fx << "]"
                     << ") to " << out_dir.string()

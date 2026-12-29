@@ -14,7 +14,7 @@ else()
     message(FATAL_ERROR "Set POSDK_PLUGIN_SDK_ROOT to the PoSDK Plugin SDK")
 endif()
 
-find_package(OpenCV REQUIRED COMPONENTS core imgproc imgcodecs videoio)
+find_package(OpenCV REQUIRED COMPONENTS core imgproc imgcodecs videoio video calib3d)
 if(APPLE)
     enable_language(OBJCXX)
 endif()
@@ -25,9 +25,11 @@ add_posdk_plugin(posdk_video_extractor
     SOURCES
         method_PoSDKVideoExtractor.cpp
         video_frame_utils.cpp
+        smart_keyframe_selector.cpp
     HEADERS
         method_PoSDKVideoExtractor.hpp
         video_frame_utils.hpp
+        smart_keyframe_selector.hpp
         avfoundation_video_extractor.hpp
     INCLUDE_DIRS
         ${OpenCV_INCLUDE_DIRS}
@@ -52,7 +54,8 @@ if(APPLE AND TARGET posdk_video_extractor)
         "-framework CoreMedia"
         "-framework CoreGraphics"
         "-framework ImageIO"
-        "-framework Foundation")
+        "-framework Foundation"
+        "-framework Accelerate")
     target_link_options(posdk_video_extractor PRIVATE "LINKER:-dead_strip_dylibs")
 endif()
 
@@ -61,7 +64,9 @@ if((BUILD_TESTS OR POSDK_BUILD_VIDEO_EXTRACTOR_TESTS) AND
    NOT POSDK_GUI_CONSUMER_BUILD)
     find_package(GTest REQUIRED)
     add_executable(test_posdk_video_extractor
-        tests/test_posdk_video_extractor.cpp)
+        tests/test_posdk_video_extractor.cpp
+        video_frame_utils.cpp
+        smart_keyframe_selector.cpp)
     target_compile_features(test_posdk_video_extractor PRIVATE cxx_std_17)
     target_include_directories(test_posdk_video_extractor PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
@@ -72,6 +77,9 @@ if((BUILD_TESTS OR POSDK_BUILD_VIDEO_EXTRACTOR_TESTS) AND
         ${CMAKE_DL_LIBS}
         GTest::gtest
         GTest::gtest_main)
+    if(APPLE)
+        target_link_libraries(test_posdk_video_extractor PRIVATE "-framework Accelerate")
+    endif()
     if(TARGET data_video)
         add_dependencies(test_posdk_video_extractor data_video)
         target_compile_definitions(test_posdk_video_extractor PRIVATE
